@@ -1,0 +1,12 @@
+{
+  "name": "agent-stream-kit",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@10.15.0",
+  "scripts": {
+    "setup:api": "python3 -m venv apps/agent-api/.venv && apps/agent-api/.venv/bin/pip install -r apps/agent-api/requirements.txt",
+    "dev:api": "apps/agent-api/.venv/bin/uvicorn app.main:app --app-dir apps/agent-api --reload --port 8000",
+    "dev:web": "pnpm --filter @agent-stream-kit/web dev",
+    "typecheck": "pnpm --filter @agent-stream-kit/web typecheck"
+  }
+}
