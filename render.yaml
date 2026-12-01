@@ -1,0 +1,22 @@
+# Render Blueprint: one-click deploy of the FastAPI agent backend.
+# The Next.js web app lives on Vercel (see apps/web) and points at this
+# service through the AGENT_API_URL environment variable.
+services:
+  - type: web
+    name: agent-stream-kit-api
+    runtime: docker
+    dockerfilePath: ./apps/agent-api/Dockerfile
+    dockerContext: ./apps/agent-api
+    plan: free
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: AGENT_MOCK_DELAY_SCALE
+        value: "1.0"
+      # Optional shared secret between the Vercel Edge BFF and this service.
+      # Set the same value as AGENT_INTERNAL_SECRET on the Vercel project.
+      # - key: AGENT_INTERNAL_SECRET
+      #   sync: false
+      # Optional server-side LLM credentials (users can always BYOK instead).
+      # - key: OPENAI_API_KEY
+      #   sync: false
