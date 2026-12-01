@@ -8,7 +8,7 @@ services:
       # - OPENAI_API_KEY=sk-...
       # - OPENAI_BASE_URL=https://api.openai.com/v1
       # - OPENAI_MODEL=gpt-4o-mini
-      # Optional shared secret; set AGENT_API_INTERNAL_SECRET on the web service too.
+      # Optional shared secret; set AGENT_INTERNAL_SECRET on the web service too.
       # - AGENT_INTERNAL_SECRET=change-me
     ports:
       - '8000:8000'
@@ -26,7 +26,7 @@ services:
       # Server-side only: the Edge BFF forwards streams to this URL.
       - AGENT_API_URL=http://agent-api:8000
       # Must match AGENT_INTERNAL_SECRET on agent-api when set.
-      # - AGENT_API_INTERNAL_SECRET=change-me
+      # - AGENT_INTERNAL_SECRET=change-me
     ports:
       - '3000:3000'
     depends_on:
