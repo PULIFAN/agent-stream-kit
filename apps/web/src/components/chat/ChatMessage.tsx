@@ -1,153 +1,138 @@
 'use client';
 
-import { GenUIRenderer } from '@/components/gen-ui/GenUIBlock';
-import { isBusy, type AgentMessage, type MessageStatus } from '@/store/types';
+import type { AgentMessage } from '@agent-stream-kit/stream-core';
+
+import { statusLabel } from '@agent-stream-kit/stream-core';
 
 import { ThinkingBlock } from './ThinkingBlock';
 import { ToolCallBlock } from './ToolCallBlock';
+import { StreamMarkdown } from './StreamMarkdown';
+import { Registry } from '../gen-ui/Registry';
 
-const STATUS_TEXT: Record<MessageStatus, string> = {
-  idle: '待命',
-  connecting: '连接中',
-  thinking: '思考中',
-  calling_tool: '调用工具',
-  streaming: '输出中',
-  awaiting_action: '待确认',
-  completed: '已完成',
-  interrupted: '已中断',
-  error: '出错',
-};
+const BUSY_STATUSES = new Set(['connecting', 'thinking', 'calling_tool', 'streaming']);
 
-export interface ChatMessageProps {
-  message: AgentMessage;
-  isStreaming: boolean;
-  onConfirmAction?: (actionId: string, args: Record<string, unknown>) => void;
-  onCancelAction?: (actionId: string) => void;
-  onResume?: () => void;
+function StatusPill({ message }: { message: AgentMessage }) {
+  if (message.status === 'completed' && message.role === 'assistant') {
+    return (
+      <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-600">
+        Completed
+      </span>
+    );
+  }
+  if (message.status === 'interrupted') {
+    return (
+      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-ink-500">
+        Stopped
+      </span>
+    );
+  }
+  if (message.status === 'error') {
+    return (
+      <span
+        className="rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-medium text-red-600"
+        title={message.errorMessage}
+      >
+        {message.errorMessage ? 'Error' : 'Error'} · {statusLabel(message.status)}
+      </span>
+    );
+  }
+  if (BUSY_STATUSES.has(message.status)) {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full bg-accent-soft px-2 py-0.5 text-[10px] font-medium text-accent">
+        <span className="h-1 w-1 animate-breathe rounded-full bg-current" />
+        {statusLabel(message.status)}
+      </span>
+    );
+  }
+  if (message.status === 'awaiting_action') {
+    return (
+      <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-600">
+        Awaiting your approval
+      </span>
+    );
+  }
+  return null;
 }
 
+/** One chat bubble: user text or an assistant message assembled from content blocks. */
 export function ChatMessage({
   message,
-  isStreaming,
-  onConfirmAction,
-  onCancelAction,
-  onResume,
-}: ChatMessageProps) {
-  if (message.role === 'user') {
-    const text = message.blocks.map((b) => (b.type === 'text' ? b.content : '')).join('');
+  onDecide,
+}: {
+  message: AgentMessage;
+  onDecide: (messageId: string, toolCallId: string, decision: 'approve' | 'reject') => void;
+}) {
+  const isUser = message.role === 'user';
+
+  if (isUser) {
     return (
       <div className="flex justify-end">
-        <div className="max-w-[80%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-accent px-4 py-2.5 text-[13.5px] leading-relaxed text-white shadow-sm">
-          {text}
+        <div className="max-w-[78%] rounded-2xl rounded-br-md bg-accent px-4 py-2.5 text-[15px] leading-7 text-white">
+          {message.blocks.map((block) =>
+            block.type === 'text' ? <span key={block.id}>{block.content}</span> : null,
+          )}
         </div>
       </div>
     );
   }
 
-  const live = isStreaming && isBusy(message.status);
-  const lastIndex = message.blocks.length - 1;
-
   return (
-    <div className="flex gap-3">
-      <div className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-ink-900 text-[13px] text-white">
-        🐱
+    <div className="flex flex-col items-start gap-2">
+      <div className="flex items-center gap-2">
+        <span className="text-[11px] font-semibold uppercase tracking-wide text-ink-400">
+          Agent
+        </span>
+        <StatusPill message={message} />
       </div>
-
-      <div className="min-w-0 flex-1 space-y-2.5">
-        <div className="flex items-center gap-2">
-          <span className="text-xs font-medium text-ink-700">Agent</span>
-          <span
-            className={`rounded-full px-2 py-0.5 text-[10px] ${
-              message.status === 'error'
-                ? 'bg-rose-50 text-rose-600'
-                : message.status === 'awaiting_action'
-                  ? 'bg-amber-50 text-amber-700'
-                  : message.status === 'completed'
-                    ? 'bg-emerald-50 text-emerald-600'
-                    : message.status === 'interrupted'
-                      ? 'bg-slate-200 text-ink-700'
-                      : 'bg-accent-soft text-accent'
-            }`}
-          >
-            {STATUS_TEXT[message.status]}
-          </span>
-          <span className="font-mono text-[10px] text-ink-400">
-            cursor {message.lastEventId ?? '—'}
-          </span>
-        </div>
-
-        {message.blocks.map((block, index) => {
-          const isLast = index === lastIndex;
-
+      <div className="flex w-full max-w-full flex-col gap-2">
+        {message.blocks.map((block) => {
           switch (block.type) {
             case 'thinking':
               return (
                 <ThinkingBlock
                   key={block.id}
                   content={block.content}
-                  streaming={live && isLast}
+                  streaming={message.status === 'thinking'}
                 />
               );
-
             case 'tool_call':
-              return (
-                <ToolCallBlock
-                  key={block.id}
-                  toolName={block.toolName}
-                  args={block.args}
-                  status={block.status}
-                  result={block.result}
-                  error={block.error}
-                  durationMs={block.durationMs}
-                />
-              );
-
+              return <ToolCallBlock key={block.id} block={block} />;
             case 'gen_ui':
               return (
-                <GenUIRenderer
+                <Registry
                   key={block.id}
-                  block={block}
-                  onConfirm={onConfirmAction}
-                  onCancel={onCancelAction}
+                  payload={block.payload}
+                  decision={block.decision}
+                  onDecide={(toolCallId, decision) => onDecide(message.id, toolCallId, decision)}
+                  disabled={message.status === 'interrupted' || message.status === 'error'}
                 />
               );
-
             case 'text':
               return (
-                <p
+                <div
                   key={block.id}
-                  className="whitespace-pre-wrap text-[14px] leading-[1.75] text-ink-900"
+                  className={`w-fit max-w-full rounded-2xl rounded-tl-md border border-slate-200 bg-white px-4 py-2.5 ${
+                    message.status === 'streaming' ? 'stream-caret' : ''
+                  }`}
                 >
-                  {block.content}
-                  {live && isLast ? <span className="stream-caret" /> : null}
-                </p>
+                  <StreamMarkdown content={block.content} />
+                </div>
               );
-
             default:
               return null;
           }
         })}
-
-        {message.status === 'connecting' && message.blocks.length === 0 ? (
-          <p className="text-xs text-ink-400">已建立连接，等待首个事件…</p>
-        ) : null}
-
-        {(message.status === 'interrupted' || message.status === 'error') && (
-          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
-            <span className="text-[11px] text-ink-500">
-              {message.errorMessage ?? '流已中断'}
-            </span>
-            {onResume && message.lastEventId ? (
-              <button
-                type="button"
-                onClick={onResume}
-                className="ml-auto rounded-lg border border-accent/30 bg-white px-2.5 py-1 text-[11px] font-medium text-accent transition hover:bg-accent-soft"
-              >
-                从 {message.lastEventId} 续传
-              </button>
-            ) : null}
+        {message.blocks.length === 0 && message.status === 'connecting' ? (
+          <div className="flex items-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-[13px] text-ink-500">
+            <span className="h-1.5 w-1.5 animate-breathe rounded-full bg-accent" />
+            Connecting…
           </div>
-        )}
+        ) : null}
+        {message.status === 'error' && message.errorMessage ? (
+          <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-[13px] text-red-600">
+            {message.errorMessage}
+          </div>
+        ) : null}
       </div>
     </div>
   );
