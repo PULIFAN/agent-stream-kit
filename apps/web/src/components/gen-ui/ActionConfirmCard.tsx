@@ -2,89 +2,109 @@
 
 import { useState } from 'react';
 
-import type { ActionConfirmCardProps } from '@/store/protocol';
+import type { ActionConfirmCardPayload } from '@agent-stream-kit/stream-core';
 
-export interface ActionConfirmCardCallbacks {
-  onConfirm?: (actionId: string, args: Record<string, unknown>) => void;
-  onCancel?: (actionId: string) => void;
+export interface ActionConfirmCardProps {
+  payload: ActionConfirmCardPayload;
+  decision?: 'approve' | 'reject';
+  onDecide: (toolCallId: string, decision: 'approve' | 'reject') => void;
+  disabled?: boolean;
 }
 
+const SEVERITY_STYLES = {
+  high: 'border-red-200 bg-red-50/60',
+  low: 'border-amber-200 bg-amber-50/60',
+} as const;
+
 /**
- * 需要人拍板才能继续的卡片 —— 它对应 MessageStatus 里的 `awaiting_action`。
- * 点击之后卡片自身进入终态，真实系统里这里应该回传一条 action 事件把流推进下去。
+ * Human-in-the-loop approval card. Rendered when the agent pauses on a
+ * destructive tool; the click goes to `/api/chat/action` and the SAME message
+ * bubble continues in place.
  */
 export function ActionConfirmCard({
-  props,
-  onConfirm,
-  onCancel,
-}: ActionConfirmCardCallbacks & { props: ActionConfirmCardProps }) {
-  const [decision, setDecision] = useState<'confirmed' | 'cancelled' | null>(null);
-
-  const accent = props.destructive
-    ? { border: 'border-rose-200', bg: 'bg-rose-50/60', text: 'text-rose-700', btn: 'bg-rose-600 hover:bg-rose-700' }
-    : { border: 'border-slate-200', bg: 'bg-white', text: 'text-ink-900', btn: 'bg-accent hover:bg-blue-700' };
+  payload,
+  decision,
+  onDecide,
+  disabled,
+}: ActionConfirmCardProps) {
+  const decided = decision !== undefined;
+  const [confirming, setConfirming] = useState(false);
 
   return (
-    <div className={`animate-fade-up rounded-2xl border ${accent.border} ${accent.bg} p-5 shadow-sm`}>
-      <div className="flex items-start gap-2">
-        <span className="mt-0.5 text-base">{props.destructive ? '⚠️' : '✋'}</span>
-        <div className="min-w-0">
-          <h3 className={`text-[15px] font-semibold ${accent.text}`}>{props.title}</h3>
-          <p className="mt-1 text-xs leading-relaxed text-ink-700">{props.description}</p>
-        </div>
-      </div>
-
-      {props.details.length > 0 ? (
-        <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-2 rounded-xl bg-slate-50/80 px-3 py-2.5">
-          {props.details.map((item) => (
-            <div key={item.label} className="flex items-baseline justify-between gap-2">
-              <dt className="text-[11px] text-ink-500">{item.label}</dt>
-              <dd className="text-xs font-medium text-ink-900">{item.value}</dd>
-            </div>
-          ))}
-        </dl>
-      ) : null}
-
-      <details className="mt-3 group">
-        <summary className="cursor-pointer list-none text-[11px] text-ink-400 hover:text-ink-700">
-          <span className="group-open:hidden">查看调用参数 ▾</span>
-          <span className="hidden group-open:inline">收起参数 ▴</span>
-        </summary>
-        <pre className="mt-2 overflow-x-auto rounded-lg bg-ink-900/90 px-3 py-2 font-mono text-[11px] leading-relaxed text-slate-100">
-          {JSON.stringify({ actionId: props.actionId, args: props.args }, null, 2)}
-        </pre>
-      </details>
-
-      <div className="mt-4 flex items-center gap-2">
-        <button
-          type="button"
-          disabled={decision !== null}
-          onClick={() => {
-            setDecision('confirmed');
-            onConfirm?.(props.actionId, props.args);
-          }}
-          className={`rounded-lg px-3.5 py-1.5 text-xs font-medium text-white transition ${accent.btn} disabled:cursor-not-allowed disabled:opacity-40`}
+    <div className={`animate-fade-up rounded-xl border p-3 ${SEVERITY_STYLES[payload.severity]}`}>
+      <div className="flex items-center gap-2">
+        <span
+          className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
+            payload.severity === 'high'
+              ? 'bg-red-100 text-red-600'
+              : 'bg-amber-100 text-amber-600'
+          }`}
         >
-          {props.confirmLabel}
-        </button>
-        <button
-          type="button"
-          disabled={decision !== null}
-          onClick={() => {
-            setDecision('cancelled');
-            onCancel?.(props.actionId);
-          }}
-          className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-ink-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
-        >
-          {props.cancelLabel}
-        </button>
-
-        {decision ? (
-          <span className="ml-auto text-[11px] text-ink-500">
-            {decision === 'confirmed' ? '✅ 已确认，等待服务端继续' : '已取消'}
+          {payload.severity === 'high' ? 'Destructive' : 'Confirmation'}
+        </span>
+        {decided ? (
+          <span
+            className={`ml-auto rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+              decision === 'approve'
+                ? 'bg-emerald-100 text-emerald-600'
+                : 'bg-slate-200 text-ink-500'
+            }`}
+          >
+            {decision === 'approve' ? 'Approved' : 'Rejected'}
           </span>
         ) : null}
       </div>
+
+      <p className="mt-2 text-[14px] font-semibold text-ink-900">{payload.title}</p>
+      <p className="mt-1 text-[13px] leading-6 text-ink-700">{payload.description}</p>
+
+      {Object.keys(payload.argsPreview).length > 0 ? (
+        <pre className="mt-2 overflow-x-auto rounded-lg bg-white/80 px-2.5 py-1.5 font-mono text-[11.5px] text-ink-700">
+          {JSON.stringify(payload.argsPreview, null, 2)}
+        </pre>
+      ) : null}
+
+      {!decided ? (
+        confirming ? (
+          <div className="mt-3 flex items-center gap-2">
+            <span className="text-[12px] text-ink-700">Are you sure?</span>
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => onDecide(payload.toolCallId, 'approve')}
+              className="rounded-lg bg-red-600 px-3 py-1.5 text-[12px] font-medium text-white hover:bg-red-700 disabled:opacity-50"
+            >
+              Yes, run it
+            </button>
+            <button
+              type="button"
+              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[12px] font-medium text-ink-700 hover:bg-slate-50"
+              onClick={() => setConfirming(false)}
+            >
+              Back
+            </button>
+          </div>
+        ) : (
+          <div className="mt-3 flex items-center gap-2">
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => setConfirming(true)}
+              className="rounded-lg bg-ink-900 px-3 py-1.5 text-[12px] font-medium text-white hover:bg-ink-700 disabled:opacity-50"
+            >
+              Approve
+            </button>
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => onDecide(payload.toolCallId, 'reject')}
+              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[12px] font-medium text-ink-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              Reject
+            </button>
+          </div>
+        )
+      ) : null}
     </div>
   );
 }

@@ -1,150 +1,215 @@
-"""SSE 事件协议。
+"""Wire protocol: SSE event payloads and request bodies.
 
-设计要点
---------
-1. **以 `type` 为判别键的封闭联合**：新增事件类型必须先改这里，前端 TS 侧同构改一处，
-   任一侧漏改都会在类型检查 / 反序列化阶段炸掉，而不是线上静默失败。
-2. **每个 payload 都带 `block_id`**：前端按 blockId 做 upsert，天然幂等，
-   断点续传重放时不会产生重复内容块。
-3. **camelCase 对外**：序列化走 `to_wire()`，字段名与 `apps/web/src/store/protocol.ts` 逐字对齐。
+Every model mirrors `packages/stream-core/src/types.ts` field by field. Field
+names are snake_case on the wire except for the Generative UI component fields,
+which are camelCase (`componentName`, `chartType`, `xKey`, ...) as specified, so
+serialization always goes through :meth:`WireModel.to_wire`.
+
+Both unions are discriminated so an unknown `type` or `componentName` fails
+validation at the boundary instead of silently reaching the client.
 """
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal, Union
+from enum import StrEnum
+from typing import Annotated, Any, Literal
 
-from pydantic import ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field
 
-from .base import CamelModel
-from .components import UIComponentPayload
+ScenarioId = Literal["metrics-chart", "hitl-confirm", "markdown-stress", "network-drop"]
 
-EventType = Literal[
-    "thinking_delta",
-    "tool_start",
-    "tool_result",
-    "ui_component",
-    "text_delta",
-    "done",
-    "error",
+COMPONENT_DISCRIMINATOR = "componentName"
+EVENT_DISCRIMINATOR = "type"
+
+#: Result code emitted when a human rejects a tool call (mirrored in stream-core).
+REJECTED_RESULT_CODE = "rejected_by_user"
+
+
+class WireModel(BaseModel):
+    """Base for everything that crosses the wire: no extra fields, camelCase via alias."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    def to_wire(self) -> dict[str, Any]:
+        return self.model_dump(by_alias=True, exclude_none=True)
+
+
+# ---------------------------------------------------------------------------
+# Generative UI payloads (discriminated by componentName)
+# ---------------------------------------------------------------------------
+
+
+class ChartCardPayload(WireModel):
+    componentName: Literal["ChartCard"] = "ChartCard"
+    title: str
+    chart_type: Literal["line", "bar"] = Field(alias="chartType")
+    x_key: str = Field(alias="xKey")
+    y_keys: list[str] = Field(alias="yKeys", min_length=1)
+    data: list[dict[str, str | int | float]] = Field(min_length=1)
+
+
+class ActionConfirmCardPayload(WireModel):
+    componentName: Literal["ActionConfirmCard"] = "ActionConfirmCard"
+    tool_call_id: str = Field(alias="toolCallId")
+    title: str
+    description: str
+    severity: Literal["low", "high"]
+    args_preview: dict[str, Any] = Field(default_factory=dict, alias="argsPreview")
+
+
+GenUIPayload = Annotated[
+    ChartCardPayload | ActionConfirmCardPayload,
+    Field(discriminator=COMPONENT_DISCRIMINATOR),
 ]
 
 
 # ---------------------------------------------------------------------------
-# payload
+# Event payloads
 # ---------------------------------------------------------------------------
 
 
-class ThinkingDeltaPayload(CamelModel):
-    block_id: str
+class ThinkingDeltaPayload(WireModel):
     delta: str
 
 
-class ToolStartPayload(CamelModel):
-    block_id: str
+class ToolStartPayload(WireModel):
     tool_call_id: str
     tool_name: str
     args: dict[str, Any] = Field(default_factory=dict)
 
 
-class ToolResultPayload(CamelModel):
-    block_id: str
+class ToolResultPayload(WireModel):
     tool_call_id: str
-    tool_name: str
-    status: Literal["success", "failed"]
-    result: Any | None = None
-    error: str | None = None
-    duration_ms: int | None = None
+    result: Any = None
+    is_error: bool | None = None
 
 
-class TextDeltaPayload(CamelModel):
-    block_id: str
+class TextDeltaPayload(WireModel):
     delta: str
 
 
-class DonePayload(CamelModel):
-    status: Literal["completed", "interrupted"] = "completed"
-    finish_reason: Literal["mock_complete", "client_abort"] = "mock_complete"
-    total_events: int
-    elapsed_ms: int
+class DonePayload(WireModel):
+    reason: Literal["completed", "awaiting_action"]
 
 
-class ErrorPayload(CamelModel):
-    code: str
+class ErrorCode(StrEnum):
+    RESUMPTION_EXPIRED = "RESUMPTION_EXPIRED"
+    UPSTREAM_ERROR = "UPSTREAM_ERROR"
+    RATE_LIMITED = "RATE_LIMITED"
+    INTERNAL_ERROR = "INTERNAL_ERROR"
+
+
+class ErrorPayload(WireModel):
+    code: ErrorCode
     message: str
-    retryable: bool = False
+    recoverable: bool
+
+
+def rejected_result() -> dict[str, str]:
+    """Result shape for a human-rejected tool call."""
+    return {"code": REJECTED_RESULT_CODE, "message": "The user rejected this action."}
 
 
 # ---------------------------------------------------------------------------
-# 事件：所有事件共享 event_id / message_id 信封
+# Events (discriminated by type)
 # ---------------------------------------------------------------------------
 
 
-class _BaseEvent(CamelModel):
-    event_id: str
+class _EventBase(WireModel):
+    event_id: str = Field(pattern=r"^[1-9][0-9]*$")
     message_id: str
 
 
-class ThinkingDeltaEvent(_BaseEvent):
+class ThinkingDeltaEvent(_EventBase):
     type: Literal["thinking_delta"] = "thinking_delta"
     payload: ThinkingDeltaPayload
 
 
-class ToolStartEvent(_BaseEvent):
+class ToolStartEvent(_EventBase):
     type: Literal["tool_start"] = "tool_start"
     payload: ToolStartPayload
 
 
-class ToolResultEvent(_BaseEvent):
+class ToolResultEvent(_EventBase):
     type: Literal["tool_result"] = "tool_result"
     payload: ToolResultPayload
 
 
-class UIComponentEvent(_BaseEvent):
+class UIComponentEvent(_EventBase):
     type: Literal["ui_component"] = "ui_component"
-    payload: UIComponentPayload
+    payload: GenUIPayload
 
 
-class TextDeltaEvent(_BaseEvent):
+class TextDeltaEvent(_EventBase):
     type: Literal["text_delta"] = "text_delta"
     payload: TextDeltaPayload
 
 
-class DoneEvent(_BaseEvent):
+class DoneEvent(_EventBase):
     type: Literal["done"] = "done"
     payload: DonePayload
 
 
-class ErrorEvent(_BaseEvent):
+class ErrorEvent(_EventBase):
     type: Literal["error"] = "error"
     payload: ErrorPayload
 
 
 StreamEvent = Annotated[
-    Union[
-        ThinkingDeltaEvent,
-        ToolStartEvent,
-        ToolResultEvent,
-        UIComponentEvent,
-        TextDeltaEvent,
-        DoneEvent,
-        ErrorEvent,
-    ],
-    Field(discriminator="type"),
+    ThinkingDeltaEvent
+    | ToolStartEvent
+    | ToolResultEvent
+    | UIComponentEvent
+    | TextDeltaEvent
+    | DoneEvent
+    | ErrorEvent,
+    Field(discriminator=EVENT_DISCRIMINATOR),
 ]
 
+EventModel = (
+    type[ThinkingDeltaEvent]
+    | type[ToolStartEvent]
+    | type[ToolResultEvent]
+    | type[UIComponentEvent]
+    | type[TextDeltaEvent]
+    | type[DoneEvent]
+    | type[ErrorEvent]
+)
+
+EventDraft = tuple[EventModel, Any]
+"""What a runner yields: the concrete event class plus its payload model."""
+
 
 # ---------------------------------------------------------------------------
-# 请求体
+# Requests
 # ---------------------------------------------------------------------------
 
 
-class StreamRequest(CamelModel):
-    model_config = ConfigDict(
-        alias_generator=CamelModel.model_config["alias_generator"],
-        populate_by_name=True,
-        extra="ignore",
-    )
+class HistoryItem(WireModel):
+    role: Literal["user", "assistant", "tool"]
+    content: str
 
-    conversation_id: str = "demo"
-    message: str
-    message_id: str | None = None
+
+class StreamRequest(WireModel):
+    model_config = ConfigDict(extra="ignore")
+
+    session_id: str = Field(min_length=1)
+    message_id: str = Field(min_length=1)
+    prompt: str
+    scenario_id: ScenarioId | None = None
+    history: list[HistoryItem] = Field(default_factory=list)
+
+
+class CancelRequest(WireModel):
+    model_config = ConfigDict(extra="ignore")
+
+    message_id: str = Field(min_length=1)
+
+
+class ActionRequest(WireModel):
+    model_config = ConfigDict(extra="ignore")
+
+    session_id: str = Field(min_length=1)
+    message_id: str = Field(min_length=1)
+    tool_call_id: str = Field(min_length=1)
+    decision: Literal["approve", "reject"]

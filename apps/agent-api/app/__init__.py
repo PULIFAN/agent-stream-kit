@@ -1,3 +1,3 @@
-"""Agent Stream Kit —— 后端应用包。"""
+"""Agent Stream Kit backend package."""
 
 __version__ = "0.1.0"
