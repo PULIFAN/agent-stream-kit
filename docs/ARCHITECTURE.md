@@ -1,82 +1,150 @@
-# Agent Stream Kit — 架构与协议
+# Agent Stream Kit — Architecture
 
-一个「流式 Agent 对话」的最小可跑参考实现：后端用 FastAPI 吐 SSE，前端用统一消息状态机消费，
-Gen-UI 组件由后端以声明式 payload 下发。
+A production-shaped reference implementation of a streaming AI agent conversation: FastAPI emits SSE, a headless TypeScript core turns frames into UI state, and Generative UI components are declared by the backend and rendered by a registry on the client.
 
-```
-browser ──POST /api/chat──▶ Next Route Handler ──POST /api/v1/agent/stream──▶ FastAPI
-        ◀──SSE(text/event-stream)──           ◀──SSE──
-```
+See [docs/SPEC.md](./SPEC.md) for the full contract and [docs/adr/](./adr) for the reasoning behind each decision.
 
-## 目录
+## System Overview
 
-```
-apps/
-  agent-api/                  FastAPI + Pydantic
-    app/schemas/base.py       CamelModel：对外统一 camelCase
-    app/schemas/components.py Gen-UI 组件契约（ChartCard / ActionConfirmCard）
-    app/schemas/events.py     SSE 事件联合（以 type 为判别键）
-    app/agent/script.py       确定性模拟脚本
-    app/agent/ledger.py       内存重放窗口（断点续传）
-    app/agent/sse.py          SSE 帧编码
-    app/agent/streamer.py     SSE 推送 + 断连检测
-    app/main.py               路由 + CORS
-  web/                        Next.js App Router
-    src/store/protocol.ts     ← 与 events.py / components.py 逐字段对齐
-    src/store/types.ts        消息状态机类型
-    src/store/chatReducer.ts  事件 → 状态流转（纯函数，可单测）
-    src/hooks/useAgentStream.ts fetch + ReadableStream + 中断 + 续传
-    src/lib/sse.ts            SSE 解析
-    src/app/api/chat/route.ts 同源代理
-    src/components/gen-ui/    Gen-UI 渲染器
-```
+```mermaid
+graph LR
+    subgraph Browser
+        UI[React UI<br/>MessageList · StreamMarkdown · Registry]
+        HC[useAgentChat]
+        SC[stream-core<br/>SSE parser · reducer · reconnect]
+        SC --> HC --> UI
+    end
 
-## 事件协议
+    subgraph "Next.js (Edge)"
+        BFF["Edge BFF<br/>/api/chat · /cancel · /action<br/>zero-buffer passthrough"]
+    end
 
-所有事件共享信封：`eventId`（递增序号，同时写进 SSE 的 `id:`）、`messageId`、`type`、`payload`。
+    subgraph "FastAPI (Python 3.11)"
+        EP["/api/v1/agent/*<br/>stream · cancel · action"]
+        STORE["EventStore<br/>ring buffer per message_id"]
+        PROD["Producer asyncio.Task<br/>drive(runner)"]
+        RUNNERS["MockScenarioRunner<br/>OpenAICompatibleRunner"]
+    end
 
-| type | payload | 前端状态 |
-| --- | --- | --- |
-| `thinking_delta` | `blockId, delta` | `thinking` |
-| `tool_start` | `blockId, toolCallId, toolName, args` | `calling_tool` |
-| `tool_result` | `blockId, toolCallId, toolName, status, result?, error?, durationMs?` | `calling_tool` |
-| `ui_component` | `blockId, componentName, props`（按 `componentName` 判别） | `ChartCard`→`streaming`；`ActionConfirmCard`→`awaiting_action` |
-| `text_delta` | `blockId, delta` | `streaming` |
-| `done` | `status, finishReason, totalEvents, elapsedMs` | `completed` / `interrupted` |
-| `error` | `code, message, retryable` | `error` |
-
-`ui_component.componentName` 是封闭枚举 `Literal['ChartCard', 'ActionConfirmCard']`。
-新增组件必须同时改三处：`components.py`、`protocol.ts`、`GenUIBlock.tsx` 的 switch ——
-缺任何一处，校验或编译就会挂，不会留到线上。
-
-**对齐自检**：`GET http://127.0.0.1:8000/api/v1/agent/protocol/schema` 返回联合类型的 JSON Schema，
-含 `discriminator.propertyName = "type"` 与 7 个分支的 mapping。
-
-## 断点续传语义
-
-1. 客户端把每条事件的 `eventId` 记到 `AgentMessage.lastEventId`。
-2. 中断（`AbortController.abort()`）或网络断掉后，重发同一 `messageId` + `Last-Event-ID` 头。
-3. 服务端在 ledger 里定位游标，从**下一条**开始重放 —— 脚本是预先算好的，重放内容与首次逐字节一致。
-4. 游标不在窗口内（服务重启 / 被淘汰）→ `410 resume_window_expired`。
-5. 每个 block 都带 `blockId`，前端按 id upsert，重放天然幂等，不产生重复气泡。
-
-## 启动
-
-```bash
-# 终端 1：后端
-cd apps/agent-api && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt \
-  && .venv/bin/uvicorn app.main:app --reload --port 8000
-
-# 终端 2：前端
-cd apps/web && pnpm install && pnpm dev
+    UI -- "POST + SSE" --> BFF
+    BFF -- "zero-buffer" --> EP
+    EP --> STORE
+    PROD --> STORE
+    RUNNERS --> PROD
+    STORE -- "replay + live" --> EP
 ```
 
-打开 http://localhost:3000 。
+## Wire Protocol
 
-## 验收清单
+Every stream is `text/event-stream`. Each frame carries an integer `id:` that is monotonic **per `message_id`**, starting at `1` — the same value as `event_id` inside the JSON payload:
 
-- [ ] 发一条消息，依次看到：思考块流式吐字 → 工具卡片 → 图表 → 正文 → 确认卡片 → 完成
-- [ ] 中途点「停止」→ 状态变 `interrupted`，出现「从 xxxxxx 续传」
-- [ ] 点续传 → 从断点之后继续，已渲染内容不重复
-- [ ] 点确认卡片 → 提示「已确认 xxx」
-- [ ] 关掉后端再发一条 → 前端报 `upstream_unreachable`（502）
+```text
+id: 1
+event: message
+data: {"event_id":"1","message_id":"msg_01","type":"thinking_delta","payload":{"delta":"Analyzing request..."}}
+
+: ping
+```
+
+Event types (discriminated unions, mirrored field-by-field in [`packages/stream-core/src/types.ts`](../../packages/stream-core/src/types.ts) and [`apps/agent-api/app/schemas/events.py`](../../apps/agent-api/app/schemas/events.py)):
+
+| type | payload | consumer effect |
+|---|---|---|
+| `thinking_delta` | `{ delta }` | append to trailing `thinking` block |
+| `tool_start` | `{ tool_call_id, tool_name, args }` | new `tool_call` block, status `running` |
+| `tool_result` | `{ tool_call_id, result, is_error? }` | update matching block (`success`/`failed`/`rejected`) |
+| `ui_component` | `ChartCard` \| `ActionConfirmCard` | new `gen_ui` block via the Registry |
+| `text_delta` | `{ delta }` | append to trailing `text` block |
+| `done` | `{ reason: completed \| awaiting_action }` | terminal status |
+| `error` | `{ code, message, recoverable }` | error status (or reconnect) |
+
+## Message State Machine
+
+```mermaid
+stateDiagram-v2
+    [*] --> connecting: SEND_START
+    connecting --> thinking: thinking_delta
+    thinking --> calling_tool: tool_start
+    calling_tool --> calling_tool: tool_result
+    thinking --> streaming: text_delta
+    calling_tool --> streaming: text_delta
+    calling_tool --> awaiting_action: done(awaiting_action)
+    streaming --> completed: done(completed)
+    awaiting_action --> completed: /action stream done(completed)
+    connecting --> interrupted: user Stop
+    thinking --> interrupted: user Stop
+    calling_tool --> interrupted: user Stop
+    streaming --> interrupted: user Stop
+    streaming --> error: unrecoverable error / retries exhausted
+    connecting --> error: RESUMPTION_EXPIRED
+    interrupted --> [*]
+    completed --> [*]
+    error --> [*]
+```
+
+Rules enforced by `chatReducer`:
+
+1. **Idempotency guard** — any event with `event_id <= message.lastEventId` is dropped untouched. Replay is therefore free of duplicates by construction.
+2. Deltas append to the trailing block of the same kind, otherwise open a new block.
+3. Explicit stop (`interrupted`) keeps every rendered block.
+4. Recoverable errors do not flip the status; only an exhausted retry budget does.
+
+## Disconnect vs. Cancel
+
+```mermaid
+sequenceDiagram
+    participant B as Browser
+    participant E as Edge BFF
+    participant A as FastAPI
+    participant P as Producer task
+    participant R as Ring buffer
+
+    B->>E: POST /api/chat (scenario)
+    E->>A: POST /stream (passthrough)
+    A->>P: spawn asyncio.Task
+    P->>R: frames #1..#12
+    A-->>B: SSE #1..#12
+    Note over B,A: connection drops (network-drop scenario)
+    P->>R: keeps writing #13..#35 (grace window)
+    B->>E: POST /api/chat + Last-Event-ID: 12
+    E->>A: replay #13..#35, then live
+    A-->>B: #13..#35 + done(completed)
+
+    B->>E: POST /api/chat/cancel (Stop button / pagehide beacon)
+    E->>A: POST /cancel
+    A->>P: task.cancel() → producer stops < 100ms
+    A-->>B: 200 {"cancelled": true}
+```
+
+## Human-in-the-Loop Resume
+
+```mermaid
+sequenceDiagram
+    participant B as Browser
+    participant A as FastAPI
+
+    B->>A: POST /stream (hitl-confirm)
+    A-->>B: #1 thinking · #2 tool_start · #3 ActionConfirmCard
+    A-->>B: #4 done(awaiting_action) — stream closes normally
+    Note over B: user may wait minutes, even F5 (state in localStorage)
+    B->>A: POST /action {tool_call_id, decision}
+    A-->>B: new stream: #5 tool_result · #6.. text_delta · #7 done(completed)
+    Note over B: result appends into the SAME message bubble
+```
+
+## Repository Layout
+
+| path | role |
+|---|---|
+| `packages/stream-core` | headless core: SSE parser, idempotent reducer, reconnect client (zero React/DOM deps) |
+| `apps/web` | Next.js 15 app: Edge BFF, virtualized list, anti-flicker markdown, Generative UI registry, BYOK modal |
+| `apps/agent-api` | FastAPI service: dual runners, ring-buffer event store, replay/cancel/action endpoints |
+
+## Failure-Mode Cheat Sheet
+
+| failure | mechanism | user-visible result |
+|---|---|---|
+| Weak network drops the socket | background producer + ring buffer + `Last-Event-ID` replay (500ms → 1s → 2s backoff) | seamless continuation, no dup/missing text |
+| User presses Stop | `AbortController` + `POST /cancel` (`sendBeacon` on pagehide) | producer cancelled < 100ms, tokens stop burning |
+| Gateway would time out a long pause | pause is a terminal `awaiting_action`, stream closed normally | nothing to keep alive; approval works after F5 |
+| Replay window expired | single `error(RESUMPTION_EXPIRED)` frame with an id **above** the cursor | UI offers a fresh message |
