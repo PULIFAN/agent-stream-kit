@@ -2,11 +2,18 @@
   "name": "agent-stream-kit",
   "version": "0.1.0",
   "private": true,
+  "description": "Production-grade template for Generative UI and streaming AI agent interaction: FastAPI SSE backend, Next.js Edge BFF, headless stream-core state machine.",
   "packageManager": "pnpm@10.15.0",
   "scripts": {
-    "setup:api": "python3 -m venv apps/agent-api/.venv && apps/agent-api/.venv/bin/pip install -r apps/agent-api/requirements.txt",
+    "setup:api": "python3 -m venv apps/agent-api/.venv && apps/agent-api/.venv/bin/pip install -e \"apps/agent-api[dev]\"",
     "dev:api": "apps/agent-api/.venv/bin/uvicorn app.main:app --app-dir apps/agent-api --reload --port 8000",
     "dev:web": "pnpm --filter @agent-stream-kit/web dev",
-    "typecheck": "pnpm --filter @agent-stream-kit/web typecheck"
+    "build": "pnpm --filter @agent-stream-kit/web build",
+    "start": "pnpm --filter @agent-stream-kit/web start",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm --filter @agent-stream-kit/stream-core test",
+    "lint:api": "apps/agent-api/.venv/bin/ruff check apps/agent-api",
+    "test:api": "cd apps/agent-api && .venv/bin/python -m pytest -q",
+    "check": "pnpm typecheck && pnpm test && pnpm lint:api && pnpm test:api"
   }
 }
