@@ -1,15 +1,14 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
-export function ThinkingBlock({
-  content,
-  streaming,
-}: {
-  content: string;
-  streaming: boolean;
-}) {
-  const [open, setOpen] = useState(true);
+/** Collapsible reasoning panel. Stays open while deltas arrive, collapses once done. */
+export function ThinkingBlock({ content, streaming }: { content: string; streaming: boolean }) {
+  const [open, setOpen] = useState(streaming);
+
+  useEffect(() => {
+    if (!streaming) setOpen(false);
+  }, [streaming]);
 
   return (
     <div className="animate-fade-up rounded-xl border border-dashed border-slate-300 bg-slate-50/70">
@@ -24,9 +23,9 @@ export function ThinkingBlock({
           }`}
         />
         <span className="text-[11px] font-medium tracking-wide text-ink-500">
-          {streaming ? '正在思考…' : '思考过程'}
+          {streaming ? 'Thinking…' : 'Reasoning'}
         </span>
-        <span className="ml-auto text-[10px] text-ink-400">{open ? '收起 ▴' : '展开 ▾'}</span>
+        <span className="ml-auto text-[10px] text-ink-400">{open ? 'Hide ▴' : 'Show ▾'}</span>
       </button>
 
       {open ? (
