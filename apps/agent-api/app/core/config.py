@@ -1,32 +1,78 @@
-"""运行期配置（全部可用环境变量覆盖）。"""
+"""Runtime configuration. Every value can be overridden through environment variables.
+
+Secrets (`internal_secret`, `openai_api_key`) are read from the environment only and are
+never logged or echoed back to clients.
+"""
 
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass, field
 
 
 def _csv(raw: str) -> list[str]:
     return [item.strip() for item in raw.split(",") if item.strip()]
 
 
+def _float(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, default))
+    except ValueError:
+        return default
+
+
+def _int(name: str, default: int) -> int:
+    try:
+        return int(os.getenv(name, default))
+    except ValueError:
+        return default
+
+
+@dataclass
 class Settings:
     app_name: str = "Agent Stream Kit API"
     version: str = "0.1.0"
 
-    # 浏览器直连后端时需要；走 Next 代理时同源，CORS 实际不参与
-    allowed_origins: list[str] = _csv(
-        os.getenv(
-            "AGENT_ALLOWED_ORIGINS",
-            "http://localhost:3000,http://127.0.0.1:3000",
+    # CORS is only relevant when the browser talks to FastAPI directly (development).
+    allowed_origins: list[str] = field(
+        default_factory=lambda: _csv(
+            os.getenv("AGENT_ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000")
         )
     )
 
-    # 模拟流的人为延迟（秒），方便肉眼观察状态机流转
-    mock_delay_scale: float = float(os.getenv("AGENT_MOCK_DELAY_SCALE", "1.0"))
-    # 断点续传时重放缓存的倍速（0 表示不等待）
-    replay_delay_scale: float = float(os.getenv("AGENT_REPLAY_DELAY_SCALE", "0.05"))
-    # 内存 ledger 最多保留多少条 message 的完整脚本
-    ledger_capacity: int = int(os.getenv("AGENT_LEDGER_CAPACITY", "50"))
+    # Multiplier applied to every mock delay. Tests set this close to zero.
+    mock_delay_scale: float = field(default_factory=lambda: _float("AGENT_MOCK_DELAY_SCALE", 1.0))
+
+    # Lifecycle of a message buffer.
+    grace_seconds: float = field(default_factory=lambda: _float("AGENT_GRACE_SECONDS", 30.0))
+    completed_ttl_seconds: float = field(
+        default_factory=lambda: _float("AGENT_COMPLETED_TTL_SECONDS", 60.0)
+    )
+    # A human may take minutes to approve an action; keep the awaiting state alive longer.
+    awaiting_ttl_seconds: float = field(
+        default_factory=lambda: _float("AGENT_AWAITING_TTL_SECONDS", 600.0)
+    )
+    max_frames_per_message: int = field(default_factory=lambda: _int("AGENT_MAX_FRAMES", 1000))
+    heartbeat_seconds: float = field(
+        default_factory=lambda: _float("AGENT_HEARTBEAT_SECONDS", 15.0)
+    )
+
+    # Optional shared secret between the BFF and this service.
+    internal_secret: str | None = field(
+        default_factory=lambda: os.getenv("AGENT_INTERNAL_SECRET") or None
+    )
+
+    # Server-side default LLM credentials (used when the browser does not send BYOK headers).
+    openai_api_key: str | None = field(default_factory=lambda: os.getenv("OPENAI_API_KEY") or None)
+    openai_base_url: str = field(
+        default_factory=lambda: os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
+    )
+    openai_model: str = field(default_factory=lambda: os.getenv("OPENAI_MODEL", "gpt-4o-mini"))
+
+    # HTTP timeout for a single upstream LLM request.
+    llm_timeout_seconds: float = field(
+        default_factory=lambda: _float("AGENT_LLM_TIMEOUT_SECONDS", 120.0)
+    )
 
 
 settings = Settings()
