@@ -1,0 +1,34 @@
+services:
+  agent-api:
+    build:
+      context: ./apps/agent-api
+    environment:
+      - AGENT_MOCK_DELAY_SCALE=1.0
+      # Optional: enable the real runner when the browser sends no BYOK header.
+      # - OPENAI_API_KEY=sk-...
+      # - OPENAI_BASE_URL=https://api.openai.com/v1
+      # - OPENAI_MODEL=gpt-4o-mini
+      # Optional shared secret; set AGENT_API_INTERNAL_SECRET on the web service too.
+      # - AGENT_INTERNAL_SECRET=change-me
+    ports:
+      - '8000:8000'
+    healthcheck:
+      test: ['CMD', 'python', '-c', 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8000/healthz")']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    environment:
+      # Server-side only: the Edge BFF forwards streams to this URL.
+      - AGENT_API_URL=http://agent-api:8000
+      # Must match AGENT_INTERNAL_SECRET on agent-api when set.
+      # - AGENT_API_INTERNAL_SECRET=change-me
+    ports:
+      - '3000:3000'
+    depends_on:
+      agent-api:
+        condition: service_healthy
